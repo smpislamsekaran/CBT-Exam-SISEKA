@@ -1,0 +1,6 @@
+{
+  "name": "CBT Exam Manager",
+  "description": "A comprehensive Computer-Based Test (CBT) application for schools, featuring roles for Admins, Teachers, and Students with real-time exam management and anti-cheating systems.",
+  "requestFramePermissions": ["camera", "microphone", "geolocation"],
+  "majorCapabilities": []
+}
