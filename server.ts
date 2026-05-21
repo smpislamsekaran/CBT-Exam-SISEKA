@@ -3,6 +3,14 @@ import path from "path";
 import fs from "fs";
 import { createServer as createViteServer } from "vite";
 import { fileURLToPath } from "url";
+import dotenv from "dotenv";
+
+// Load environment variables from .env.local if present, otherwise .env
+if (fs.existsSync(path.resolve(process.cwd(), ".env.local"))) {
+  dotenv.config({ path: path.resolve(process.cwd(), ".env.local") });
+} else {
+  dotenv.config();
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -25,7 +33,7 @@ const initialDb = {
   examSchedules: [],
   results: [],
   violations: [],
-  announcements: [],
+  announcement: { text: '', time: '', isActive: false },
   settings: {
     cbtName: "SMART CBT",
     logo: "https://images.unsplash.com/photo-1614741487319-f9479ed9224d?w=128&h=128&fit=crop",
@@ -152,6 +160,105 @@ async function startServer() {
     res.json({ success: true });
   });
 
+  // Safe Exam Proctoring & Answer Recording API
+  app.post("/api/results/start", (req, res) => {
+    const { id, scheduleId, studentId } = req.body;
+    const db = loadDb();
+    if (!db.results) db.results = [];
+    const existing = db.results.find((r: any) => r.scheduleId === scheduleId && r.studentId === studentId);
+    if (existing) {
+      return res.json({ success: true, result: existing });
+    }
+    const newResult = {
+      id: id || Math.random().toString(36).substring(2, 11),
+      scheduleId,
+      studentId,
+      startTime: new Date().toISOString(),
+      score: 0,
+      answers: [],
+      violations: [],
+      status: 'PROGRESS',
+      snapshots: []
+    };
+    db.results.push(newResult);
+    saveDb(db);
+    res.json({ success: true, result: newResult });
+  });
+
+  app.post("/api/results/snapshot", (req, res) => {
+    const { resultId, snapshot } = req.body;
+    const db = loadDb();
+    const result = db.results?.find((r: any) => r.id === resultId);
+    if (result) {
+      if (!result.snapshots) result.snapshots = [];
+      result.snapshots.push(snapshot);
+      if (result.snapshots.length > 5) {
+        result.snapshots = result.snapshots.slice(-5);
+      }
+      saveDb(db);
+      return res.json({ success: true, snapshotsCount: result.snapshots.length });
+    }
+    res.status(404).json({ error: "Result not found" });
+  });
+
+  app.post("/api/results/answer", (req, res) => {
+    const { resultId, questionId, answer, isDoubt } = req.body;
+    const db = loadDb();
+    const result = db.results?.find((r: any) => r.id === resultId);
+    if (result) {
+      if (!result.answers) result.answers = [];
+      const existingIdx = result.answers.findIndex((a: any) => a.questionId === questionId);
+      if (existingIdx >= 0) {
+        result.answers[existingIdx] = { questionId, answer, isDoubt };
+      } else {
+        result.answers.push({ questionId, answer, isDoubt });
+      }
+      saveDb(db);
+      return res.json({ success: true, answersCount: result.answers.length });
+    }
+    res.status(404).json({ error: "Result not found" });
+  });
+
+  app.post("/api/results/violation", (req, res) => {
+    const { resultId, type, message } = req.body;
+    const db = loadDb();
+    const result = db.results?.find((r: any) => r.id === resultId);
+    if (result) {
+      if (!result.violations) result.violations = [];
+      const newViolation = { type, message, time: new Date().toISOString() };
+      result.violations.push(newViolation);
+
+      const schedule = db.examSchedules?.find((s: any) => s.id === result.scheduleId);
+      const isLockdownViolation = schedule?.lockdownMode && type === 'BLUR';
+
+      if (isLockdownViolation) {
+        result.status = 'DONE';
+        result.endTime = new Date().toISOString();
+      } else if (result.violations.length >= 5) {
+        result.status = 'DONE';
+        result.endTime = new Date().toISOString();
+      }
+
+      saveDb(db);
+      return res.json({ success: true, violations: result.violations, status: result.status, result });
+    }
+    res.status(404).json({ error: "Result not found" });
+  });
+
+  app.post("/api/results/finish", (req, res) => {
+    const { resultId, score } = req.body;
+    const db = loadDb();
+    const result = db.results?.find((r: any) => r.id === resultId);
+    if (result) {
+      result.status = 'DONE';
+      result.score = score;
+      result.endTime = new Date().toISOString();
+      saveDb(db);
+      return res.json({ success: true, result });
+    }
+    res.status(404).json({ error: "Result not found" });
+  });
+
   // Vite middleware
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
@@ -159,6 +266,19 @@ async function startServer() {
       appType: "spa",
     });
     app.use(vite.middlewares);
+    
+    // Catch-all route to serve and transform index.html for React Router in dev mode
+    app.get("*", async (req, res, next) => {
+      const url = req.originalUrl;
+      try {
+        let template = fs.readFileSync(path.resolve(process.cwd(), "index.html"), "utf-8");
+        template = await vite.transformIndexHtml(url, template);
+        res.status(200).set({ "Content-Type": "text/html" }).end(template);
+      } catch (e) {
+        vite.ssrFixStacktrace(e as Error);
+        next(e);
+      }
+    });
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));

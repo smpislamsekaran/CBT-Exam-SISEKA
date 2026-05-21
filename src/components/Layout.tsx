@@ -12,7 +12,8 @@ import {
   ChevronRight,
   School,
   Monitor,
-  Settings as SettingsIcon
+  Settings as SettingsIcon,
+  ListTodo
 } from 'lucide-react';
 import { useState } from 'react';
 import { useDb } from '../hooks/useDb';
@@ -39,6 +40,7 @@ export default function Layout() {
     { name: 'Manajemen Ujian', icon: ClipboardCheck, path: '/admin/ujian', roles: ['ADMIN', 'TEACHER'] },
     { name: 'Analisis Soal', icon: BarChart3, path: '/admin/analisis', roles: ['ADMIN', 'TEACHER'] },
     { name: 'Monitoring', icon: Monitor, path: '/admin/monitoring', roles: ['ADMIN', 'TEACHER'] },
+    { name: 'Google Tasks', icon: ListTodo, path: '/admin/tasks', roles: ['ADMIN', 'TEACHER'] },
     { name: 'Profil CBT', icon: SettingsIcon, path: '/admin/settings', roles: ['ADMIN'] },
   ];
 

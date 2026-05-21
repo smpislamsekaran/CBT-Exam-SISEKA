@@ -11,6 +11,7 @@ import AnalisisSoal from './pages/admin/AnalisisSoal';
 import Monitoring from './pages/admin/Monitoring';
 import Settings from './pages/admin/Settings';
 import StudentExam from './pages/student/StudentExam';
+import Tasks from './pages/admin/Tasks';
 import Layout from './components/Layout';
 
 interface AuthContextType {
@@ -65,6 +66,7 @@ export default function App() {
             <Route path="/admin/ujian" element={<ManajemenUjian />} />
             <Route path="/admin/analisis" element={<AnalisisSoal />} />
             <Route path="/admin/monitoring" element={<Monitoring />} />
+            <Route path="/admin/tasks" element={<Tasks />} />
             <Route path="/admin/settings" element={user?.role === 'ADMIN' ? <Settings /> : <Navigate to="/login" />} />
           </Route>
 

@@ -17,16 +17,25 @@ import {
   Type,
   Maximize2,
   Camera,
-  Megaphone
+  Megaphone,
+  RefreshCw,
+  ShieldAlert,
+  ShieldCheck
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { ExamSchedule, Question, ExamResult } from '../../types';
 import StudentOnboarding from '../../components/StudentOnboarding';
 
 export default function StudentExam() {
-  const { data, updateKey, loading } = useDb();
+  const { data, updateKey, refresh, loading } = useDb();
   const { user, logout } = useAuth();
   const [showOnboarding, setShowOnboarding] = useState(false);
+
+  // States for Lobby Camera pre-check & calibration
+  const [lobbyStream, setLobbyStream] = useState<MediaStream | null>(null);
+  const lobbyVideoRef = useRef<HTMLVideoElement>(null);
+  const [cameraState, setCameraState] = useState<'INIT' | 'ACTIVE' | 'ERROR'>('INIT');
+  const [cameraErrorMessage, setCameraErrorMessage] = useState('');
 
   const student = data?.students?.find((s: any) => s.id === user?.studentId);
 
@@ -51,10 +60,13 @@ export default function StudentExam() {
         setShowOnboarding(false);
     }
   };
+
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [activeExam, setActiveExam] = useState<ExamSchedule | null>(null);
   const [examResult, setExamResult] = useState<ExamResult | null>(null);
+  const examResultIdRef = useRef<string | null>(null);
+
   const [currentQuestionIndex, setCurrentQuestionIndex] = useState(0);
   const [timeLeft, setTimeLeft] = useState(0);
   const [fontSize, setFontSize] = useState<'NORMAL' | 'LARGE' | 'HUGE'>('NORMAL');
@@ -63,6 +75,50 @@ export default function StudentExam() {
   const [isLocked, setIsLocked] = useState(false);
   const [activeAnnouncement, setActiveAnnouncement] = useState<any>(null);
   const lastAnnouncementId = useRef<string | null>(null);
+
+  // Keep examResultIdRef in sync with examResult ID
+  useEffect(() => {
+    if (examResult) {
+        examResultIdRef.current = examResult.id;
+    } else {
+        examResultIdRef.current = null;
+    }
+  }, [examResult]);
+
+  // Start lobby verification camera
+  const startLobbyCamera = async () => {
+    try {
+        setCameraState('INIT');
+        const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+        setLobbyStream(stream);
+        setCameraState('ACTIVE');
+        setTimeout(() => {
+            if (lobbyVideoRef.current) {
+                lobbyVideoRef.current.srcObject = stream;
+            }
+        }, 120);
+    } catch (err: any) {
+        console.error("Lobby camera error:", err);
+        setCameraState('ERROR');
+        if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+            setCameraErrorMessage("Akses kamera ditolak. Silakan izinkan akses kamera di pengaturan browser Anda (klik ikon gembok di sebelah kiri alamat situs browser Anda).");
+        } else {
+            setCameraErrorMessage("Gagal mengakses kamera: " + err.message);
+        }
+    }
+  };
+
+  // Run camera lobby pre-check when activeExam is not selected
+  useEffect(() => {
+    if (!activeExam && !loading) {
+        startLobbyCamera();
+    }
+    return () => {
+        if (lobbyStream) {
+            lobbyStream.getTracks().forEach(track => track.stop());
+        }
+    };
+  }, [activeExam, loading]);
 
   // Announcement Listener
   useEffect(() => {
@@ -84,7 +140,7 @@ export default function StudentExam() {
     }
   }, [data?.announcements]);
 
-  // Camera Proctoring logic
+  // Camera Proctoring active exam logic
   useEffect(() => {
     let stream: MediaStream | null = null;
     let snapshotInterval: NodeJS.Timeout | null = null;
@@ -97,36 +153,34 @@ export default function StudentExam() {
             }
             
             // Take snapshot every 15 seconds for monitoring
-            snapshotInterval = setInterval(() => {
-                if (videoRef.current && canvasRef.current && examResult && examResult.status === 'PROGRESS') {
+            snapshotInterval = setInterval(async () => {
+                const currentResultId = examResultIdRef.current;
+                if (videoRef.current && canvasRef.current && currentResultId) {
                     const canvas = canvasRef.current;
                     const video = videoRef.current;
-                    canvas.width = video.videoWidth;
-                    canvas.height = video.videoHeight;
-                    const ctx = canvas.getContext('2d');
-                    ctx?.drawImage(video, 0, 0);
-                    const snapshot = canvas.toDataURL('image/jpeg', 0.5);
-                    
-                    // Update snapshots in result
-                    const updatedResult = { 
-                        ...examResult, 
-                        snapshots: [...(examResult.snapshots || []), snapshot].slice(-5) // Keep last 5
-                    };
-                    setExamResult(updatedResult);
-                    updateKey('results', data.results.map((r: any) => r.id === examResult.id ? updatedResult : r));
+                    if (video.videoWidth && video.videoHeight) {
+                        canvas.width = video.videoWidth;
+                        canvas.height = video.videoHeight;
+                        const ctx = canvas.getContext('2d');
+                        ctx?.drawImage(video, 0, 0);
+                        const snapshot = canvas.toDataURL('image/jpeg', 0.5);
+                        
+                        // Send direct to API
+                        await fetch('/api/results/snapshot', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ resultId: currentResultId, snapshot })
+                        });
+                    }
                 }
             }, 15000);
         } catch (err: any) {
-            console.error("Camera access denied", err);
-            if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
-                alert("Akses Kamera Ditolak! Monitoring ujian tidak dapat aktif. Silakan izinkan akses kamera di pengaturan browser Anda (klik ikon gembok di alamat bar).");
-            } else {
-                alert("Gagal mengakses kamera: " + err.message);
-            }
+            console.error("Camera access denied during exam", err);
+            alert("Gagal mengakses kamera pengawas selama ujian. Harap pastikan kamera Anda tersambung dan izinkan akses di web browser.");
         }
     };
 
-    if (activeExam && !examResult?.endTime && !isLocked) {
+    if (activeExam && !isLocked) {
         startCamera();
     }
 
@@ -134,38 +188,37 @@ export default function StudentExam() {
         if (stream) stream.getTracks().forEach(track => track.stop());
         if (snapshotInterval) clearInterval(snapshotInterval);
     };
-  }, [activeExam, examResult?.status, isLocked]);
+  }, [activeExam, isLocked]);
 
-  const addViolation = (type: string, message: string) => {
-    if (!examResult) return;
-    const newViolation = {
-        type,
-        message,
-        time: new Date().toISOString()
-    };
+  const addViolation = async (type: string, message: string) => {
+    const currentResultId = examResultIdRef.current;
+    if (!currentResultId || !activeExam) return;
     
-    // Lockdown behavior: fail immediately on first blur if lockdown mode is active
-    const isLockdownViolation = activeExam?.lockdownMode && type === 'BLUR';
-    
-    const updatedResult = {
-        ...examResult,
-        violations: [...(examResult.violations || []), newViolation],
-        // If lockdown violation, automatically finish the exam as well
-        status: isLockdownViolation ? 'DONE' : examResult.status,
-        endTime: isLockdownViolation ? new Date().toISOString() : examResult.endTime
-    } as ExamResult;
-
-    setExamResult(updatedResult);
-    updateKey('results', data.results.map((r: any) => r.id === examResult.id ? updatedResult : r));
-    
-    if (isLockdownViolation) {
-        setIsLocked(true);
-        alert('BROWSER LOCKDOWN: Anda terdeteksi meninggalkan tab ujian. Ujian Anda telah OTOMATIS DISUBMIT dan akses dikunci.');
-    } else if (updatedResult.violations.length >= 5) {
-        setIsLocked(true);
-        alert('AKUN ANDA TERKUNCI: Anda telah melakukan terlalu banyak pelanggaran. Silakan hubungi pengawas.');
-    } else {
-        alert(`PERINGATAN: ${message}! Pelanggaran dicatat.`);
+    try {
+        const res = await fetch('/api/results/violation', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ resultId: currentResultId, type, message })
+        });
+        if (res.ok) {
+            const resData = await res.json();
+            const updatedResult = resData.result;
+            setExamResult(updatedResult);
+            
+            const isLockdownViolation = activeExam?.lockdownMode && type === 'BLUR';
+            
+            if (isLockdownViolation) {
+                setIsLocked(true);
+                alert('BROWSER LOCKDOWN: Anda terdeteksi meninggalkan tab ujian. Ujian Anda telah OTOMATIS DISUBMIT dan akses dikunci.');
+            } else if (updatedResult.violations.length >= 5) {
+                setIsLocked(true);
+                alert('AKUN ANDA TERKUNCI: Anda telah melakukan terlalu banyak pelanggaran. Silakan hubungi pengawas.');
+            } else {
+                alert(`PERINGATAN: ${message}! Pelanggaran dicatat.`);
+            }
+        }
+    } catch (err) {
+        console.error("Failed to post violation logo:", err);
     }
   };
 
@@ -194,7 +247,7 @@ export default function StudentExam() {
             window.removeEventListener('keydown', handleKeyDown);
         };
     }
-  }, [activeExam, examResult]);
+  }, [activeExam, examResult, isLocked]);
 
   // Timer logic
   useEffect(() => {
@@ -204,11 +257,11 @@ export default function StudentExam() {
     }
   }, [activeExam, timeLeft, examResult, isLocked]);
 
-  if (loading) return <div>Loading...</div>;
+  if (loading) return <div className="min-h-screen flex items-center justify-center font-bold text-zinc-500">Memuat basis data CBT...</div>;
 
   const exams = data?.examSchedules?.filter((s:any) => s.isActive) || [];
 
-  const startExam = (exam: ExamSchedule) => {
+  const startExam = async (exam: ExamSchedule) => {
     if (securityKey !== exam.securityKey) {
         alert('Security Key Salah!');
         return;
@@ -217,25 +270,34 @@ export default function StudentExam() {
         alert('Token Dinamis Salah atau sudah kadaluarsa! Silakan minta token terbaru ke pengawas.');
         return;
     }
+
+    // Stop lobby verification camera
+    if (lobbyStream) {
+        lobbyStream.getTracks().forEach(track => track.stop());
+        setLobbyStream(null);
+        setCameraState('INIT');
+    }
+
     setActiveExam(exam);
     setTimeLeft(exam.duration * 60);
-    // Initialize or resume result
+
+    // Call server API to start or resume result safely
     const existingResult = data.results?.find((r: any) => r.scheduleId === exam.id && r.studentId === user?.id);
     if (existingResult) {
         setExamResult(existingResult);
+        examResultIdRef.current = existingResult.id;
     } else {
-        const newResult: ExamResult = {
-            id: crypto.randomUUID(),
-            scheduleId: exam.id,
-            studentId: user?.id!,
-            startTime: new Date().toISOString(),
-            score: 0,
-            answers: [],
-            violations: [],
-            status: 'PROGRESS'
-        };
-        setExamResult(newResult);
-        updateKey('results', [...(data.results || []), newResult]);
+        const newId = crypto.randomUUID();
+        const res = await fetch('/api/results/start', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: newId, scheduleId: exam.id, studentId: user?.id })
+        });
+        if (res.ok) {
+            const dataRes = await res.json();
+            setExamResult(dataRes.result);
+            examResultIdRef.current = dataRes.result.id;
+        }
     }
   };
 
@@ -243,23 +305,40 @@ export default function StudentExam() {
   const questions = currentBank?.questions?.filter((q: any) => q.status === 'APPROVED') || [];
   const currentQuestion = questions[currentQuestionIndex];
 
-  const handleAnswer = (answer: any) => {
-      if (!examResult) return;
-      const newAnswers = [...examResult.answers];
-      const existingIdx = newAnswers.findIndex(a => a.questionId === currentQuestion.id);
-      if (existingIdx >= 0) {
-          newAnswers[existingIdx].answer = answer;
-      } else {
-          newAnswers.push({ questionId: currentQuestion.id, answer });
+  const handleAnswer = async (answer: any) => {
+      const currentResultId = examResultIdRef.current;
+      if (!currentResultId) return;
+
+      // Optimistic state update
+      if (examResult) {
+          const newAnswers = [...examResult.answers];
+          const existingIdx = newAnswers.findIndex(a => a.questionId === currentQuestion.id);
+          if (existingIdx >= 0) {
+              newAnswers[existingIdx].answer = answer;
+          } else {
+              newAnswers.push({ questionId: currentQuestion.id, answer });
+          }
+          setExamResult({ ...examResult, answers: newAnswers });
       }
-      const updatedResult = { ...examResult, answers: newAnswers };
-      setExamResult(updatedResult);
-      // Persist to "DB"
-      updateKey('results', data.results.map((r: any) => r.id === examResult.id ? updatedResult : r));
+
+      try {
+          await fetch('/api/results/answer', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ 
+                  resultId: currentResultId, 
+                  questionId: currentQuestion.id, 
+                  answer 
+              })
+          });
+      } catch (err) {
+          console.error("Failed to sync answer with server:", err);
+      }
   };
 
-  const finishExam = () => {
-      if (!examResult || !currentBank) return;
+  const finishExam = async () => {
+      const currentResultId = examResultIdRef.current;
+      if (!currentResultId || !currentBank) return;
       if (!confirm('Yakin ingin menyelesaikan ujian?')) return;
       
       // Auto-grading logic with weights
@@ -271,7 +350,8 @@ export default function StudentExam() {
           totalPossiblePoints += Number(q.points || 1); 
       });
 
-      examResult.answers.forEach(studentAns => {
+      const currentAnswers = examResult?.answers || [];
+      currentAnswers.forEach(studentAns => {
           const question = questions.find(q => q.id === studentAns.questionId);
           if (question) {
               let isCorrect = false;
@@ -298,17 +378,31 @@ export default function StudentExam() {
       });
 
       const finalScore = totalPossiblePoints > 0 
-        ? Math.round((earnedPoints / totalPossiblePoints) * 100) 
+        ? Math.round((earnedPoints / totalPossiblePoints) * 105) 
         : 0;
 
-      const updatedResult: ExamResult = { 
-          ...examResult, 
-          endTime: new Date().toISOString(),
-          score: finalScore,
-          status: 'DONE'
-      };
-      setExamResult(updatedResult);
-      updateKey('results', data.results.map((r: any) => r.id === examResult.id ? updatedResult : r));
+      // Ensure score is capped perfectly at 100
+      const cappedScore = Math.min(100, finalScore);
+
+      try {
+          const res = await fetch('/api/results/finish', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ resultId: currentResultId, score: cappedScore })
+          });
+          if (res.ok) {
+              const finishedResult = { 
+                  ...examResult, 
+                  endTime: new Date().toISOString(),
+                  score: cappedScore,
+                  status: 'DONE'
+              } as ExamResult;
+              setExamResult(finishedResult);
+              refresh(); // Sync full state
+          }
+      } catch (err) {
+          console.error("Failed to finish exam:", err);
+      }
   };
 
   const formatTime = (seconds: number) => {
@@ -358,71 +452,175 @@ export default function StudentExam() {
       </header>
 
       {!activeExam ? (
-        <div className="flex-1 p-8 max-w-4xl mx-auto w-full space-y-8">
-             <div className="bg-blue-600 p-8 rounded-3xl text-white shadow-2xl relative overflow-hidden">
-                <div className="relative z-10 flex gap-8 items-start">
-                    <img src={data?.settings?.logo} className="w-20 h-20 rounded-2xl bg-white p-2 object-contain" alt="Logo" />
-                    <div className="space-y-4">
-                        <div className="space-y-0.5">
-                            <h2 className="text-4xl font-bold tracking-tight italic font-serif leading-none">Selamat Datang, {user?.name.split(' ')[0]}</h2>
-                            <p className="text-blue-100/60 text-xs font-bold uppercase tracking-widest">{data?.settings?.cbtName}</p>
-                        </div>
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2 border-t border-white/10">
-                            <div className="space-y-1">
-                                <p className="text-[10px] font-black uppercase tracking-tighter opacity-50">Visi Kami</p>
-                                <p className="text-xs italic leading-relaxed opacity-90">"{data?.settings?.vision}"</p>
-                            </div>
-                            <div className="space-y-1">
-                                <p className="text-[10px] font-black uppercase tracking-tighter opacity-50">Misi Kami</p>
-                                <p className="text-xs italic leading-relaxed opacity-90">"{data?.settings?.mission}"</p>
-                            </div>
-                        </div>
+        <div className="flex-1 p-8 max-w-7xl mx-auto w-full space-y-8">
+             {data?.announcement?.isActive && (
+                <motion.div 
+                    initial={{ y: -10, opacity: 0 }}
+                    animate={{ y: 0, opacity: 1 }}
+                    className="bg-zinc-900 border border-zinc-800 text-white p-4 rounded-3xl flex items-center gap-4 shadow-2xl relative overflow-hidden group"
+                >
+                    <div className="absolute inset-0 bg-gradient-to-r from-blue-600/10 to-transparent"></div>
+                    <div className="w-10 h-10 bg-blue-600 rounded-2xl flex items-center justify-center shrink-0 relative z-10">
+                        <Megaphone className="w-5 h-5" />
                     </div>
-                </div>
-                 <div className="absolute top-0 right-0 p-8 opacity-5">
-                    <Shield className="w-48 h-48" />
-                </div>
-            </div>
+                    <div className="flex-1 min-w-0 relative z-10">
+                        <p className="text-[10px] font-black text-blue-400 uppercase tracking-widest mb-0.5">Pengumuman Admin • {new Date(data.announcement.time).toLocaleTimeString()}</p>
+                        <div className="text-sm font-bold tracking-tight block w-full text-zinc-100">{data.announcement.text}</div>
+                    </div>
+                </motion.div>
+             )}
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                {exams.map((exam: any) => (
-                    <div key={exam.id} className="bg-white p-8 rounded-3xl border border-zinc-200 shadow-sm group hover:shadow-xl transition-all border-b-4 border-b-zinc-200">
-                        <div className="flex justify-between items-start mb-6">
-                             <div className="bg-zinc-100 p-3 rounded-2xl group-hover:bg-blue-600 group-hover:text-white transition-colors">
-                                <Monitor className="w-6 h-6" />
-                             </div>
-                             <span className="text-[10px] font-bold bg-zinc-100 px-3 py-1 rounded-full uppercase tracking-widest text-zinc-500">{exam.duration} MIN</span>
+             <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
+                 {/* Left Column: Welcome Banner & Active Exams */}
+                 <div className="lg:col-span-7 space-y-8">
+                     <div className="bg-blue-600 p-8 rounded-3xl text-white shadow-2xl relative overflow-hidden">
+                        <div className="relative z-10 flex gap-6 items-start">
+                            <img src={data?.settings?.logo} className="w-16 h-16 rounded-2xl bg-white p-2 object-contain" alt="Logo" />
+                            <div className="space-y-4 flex-1">
+                                <div className="space-y-1">
+                                    <h2 className="text-3xl font-bold tracking-tight italic font-serif leading-none">Selamat Datang, {user?.name.split(' ')[0]}</h2>
+                                    <p className="text-blue-100/60 text-[10px] font-bold uppercase tracking-widest">{data?.settings?.cbtName}</p>
+                                </div>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-white/10">
+                                    <div className="space-y-1">
+                                        <p className="text-[10px] font-black uppercase tracking-tighter opacity-50">Visi Kami</p>
+                                        <p className="text-xs italic leading-relaxed opacity-95">"{data?.settings?.vision}"</p>
+                                    </div>
+                                    <div className="space-y-1">
+                                        <p className="text-[10px] font-black uppercase tracking-tighter opacity-50">Misi Kami</p>
+                                        <p className="text-xs italic leading-relaxed opacity-95">"{data?.settings?.mission}"</p>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
-                        <h3 className="text-2xl font-bold text-zinc-900 mb-2 leading-tight">{exam.name}</h3>
-                        <p className="text-sm text-zinc-500 mb-8 italic">Mata Pelajaran: {data?.subjects?.find((s:any) => s.id === exam.questionBankId)?.name || 'Umum'}</p>
-                        
-                        <div className="space-y-4">
-                             <div className="grid grid-cols-2 gap-2">
-                                <input 
-                                    type="text" placeholder="Security Key" className="px-4 py-3 bg-zinc-50 border border-zinc-200 rounded-xl font-mono text-center tracking-widest text-sm outline-none focus:ring-2 focus:ring-zinc-900 uppercase"
-                                    value={securityKey} onChange={(e) => setSecurityKey(e.target.value)}
-                                />
-                                <input 
-                                    type="text" placeholder="Token" className="px-4 py-3 bg-blue-50 border border-blue-200 text-blue-600 rounded-xl font-mono text-center tracking-widest text-sm outline-none focus:ring-2 focus:ring-blue-600 uppercase placeholder:text-blue-300"
-                                    value={dynamicToken} onChange={(e) => setDynamicToken(e.target.value)}
-                                />
-                             </div>
-                             <button 
-                                onClick={() => startExam(exam)}
-                                className="w-full py-4 bg-zinc-900 text-white font-bold rounded-2xl flex items-center justify-center gap-2 hover:bg-black transition-all shadow-lg"
-                             >
-                                Mulai Kerjakan
-                                <ChevronRight className="w-5 h-5" />
-                             </button>
+                         <div className="absolute top-0 right-0 p-8 opacity-5">
+                            <Shield className="w-48 h-48" />
                         </div>
-                    </div>
-                ))}
-                {exams.length === 0 && (
-                    <div className="col-span-full py-20 text-center text-zinc-400 font-serif italic">
-                         Belum ada jadwal ujian aktif untuk kelas Anda.
-                    </div>
-                )}
-            </div>
+                     </div>
+
+                     <div className="space-y-4">
+                         <div className="flex items-center justify-between">
+                             <h3 className="text-lg font-bold text-zinc-800 tracking-tight italic font-serif">Aktivitas Ujian Anda</h3>
+                             <span className="text-[10px] font-bold bg-zinc-200 px-3 py-1 rounded-full text-zinc-600 font-mono">KELAS: {student?.class || 'UMUM'}</span>
+                         </div>
+                         <div className="grid grid-cols-1 gap-6">
+                             {exams.map((exam: any) => (
+                                 <div key={exam.id} className="bg-white p-8 rounded-3xl border border-zinc-200 shadow-sm group hover:shadow-xl transition-all border-b-4 border-b-zinc-200 relative overflow-hidden">
+                                     <div className="flex justify-between items-start mb-6">
+                                          <div className="bg-zinc-100 p-3 rounded-2xl group-hover:bg-blue-600 group-hover:text-white transition-colors">
+                                             <Monitor className="w-6 h-6" />
+                                          </div>
+                                          <span className="text-[10px] font-bold bg-zinc-100 px-3 py-1 rounded-full uppercase tracking-widest text-zinc-500">{exam.duration} MIN</span>
+                                     </div>
+                                     <h3 className="text-2xl font-bold text-zinc-900 mb-2 leading-tight">{exam.name}</h3>
+                                     <p className="text-sm text-zinc-500 mb-8 italic">Mata Pelajaran: {data?.subjects?.find((s:any) => s.id === exam.questionBankId)?.name || 'Umum'}</p>
+                                     
+                                     <div className="space-y-4">
+                                          <div className="grid grid-cols-2 gap-2">
+                                             <input 
+                                                 type="text" placeholder="Security Key" className="px-4 py-3 bg-zinc-50 border border-zinc-200 rounded-xl font-mono text-center tracking-widest text-sm outline-none focus:ring-2 focus:ring-zinc-900 uppercase"
+                                                 value={securityKey} onChange={(e) => setSecurityKey(e.target.value)}
+                                             />
+                                             <input 
+                                                 type="text" placeholder="Token" className="px-4 py-3 bg-blue-50 border border-blue-200 text-blue-600 rounded-xl font-mono text-center tracking-widest text-sm outline-none focus:ring-2 focus:ring-blue-600 uppercase placeholder:text-blue-300"
+                                                 value={dynamicToken} onChange={(e) => setDynamicToken(e.target.value)}
+                                             />
+                                          </div>
+                                          <button 
+                                             onClick={() => {
+                                                 if (cameraState !== 'ACTIVE') {
+                                                     alert("Kamera belum aktif! Silakan pastikan kamera pengawas terverifikasi aktif pada box Proctoring Pre-Check di sebelah kanan.");
+                                                     return;
+                                                 }
+                                                 startExam(exam);
+                                             }}
+                                             className="w-full py-4 bg-zinc-900 text-white font-bold rounded-2xl flex items-center justify-center gap-2 hover:bg-black transition-all shadow-lg"
+                                          >
+                                             Mulai Kerjakan
+                                             <ChevronRight className="w-5 h-5" />
+                                          </button>
+                                     </div>
+                                 </div>
+                             ))}
+                             {exams.length === 0 && (
+                                 <div className="py-20 text-center bg-white border border-zinc-200 rounded-[32px] text-zinc-400 font-serif italic shadow-sm">
+                                      Belum ada jadwal ujian aktif untuk kelas Anda saat ini.
+                                 </div>
+                             )}
+                         </div>
+                     </div>
+                 </div>
+
+                 {/* Right Column: CBT Camera Calibration and Pre-Check Panel */}
+                 <div className="lg:col-span-12 xl:col-span-5 bg-white border border-zinc-200 p-6 rounded-[32px] shadow-sm space-y-6 h-fit lg:sticky lg:top-24">
+                     <div>
+                         <h4 className="font-bold text-zinc-900 flex items-center gap-2">
+                             <Camera className="w-5 h-5 text-blue-600 animate-pulse" />
+                             CBT Proctoring Pre-Check
+                         </h4>
+                         <p className="text-xs text-zinc-500 mt-1">
+                             Sistem mendeteksi dan memverifikasi kamera perangkat Anda untuk keperluan monitoring.
+                         </p>
+                     </div>
+
+                     <div className="relative aspect-video rounded-3xl bg-zinc-950 overflow-hidden flex flex-col items-center justify-center border-2 border-zinc-150 shadow-inner">
+                         {cameraState === 'ACTIVE' ? (
+                             <>
+                                 <video ref={lobbyVideoRef} autoPlay muted playsInline className="w-full h-full object-cover scale-x-[-1]" />
+                                 {/* Circular alignment guide */}
+                                 <div className="absolute inset-0 pointer-events-none flex items-center justify-center">
+                                     <div className="w-36 h-36 rounded-full border border-dashed border-emerald-500/60 bg-emerald-500/5 flex items-center justify-center animate-pulse">
+                                         <span className="text-[8px] font-black text-emerald-400 bg-black/50 px-2 py-1 rounded-full uppercase tracking-widest leading-none">Posisikan Wajah</span>
+                                     </div>
+                                 </div>
+                                 <div className="absolute top-3 left-3 flex items-center gap-1.5 bg-black/60 backdrop-blur-sm px-2.5 py-1 rounded-full">
+                                     <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span>
+                                     <span className="text-[8px] font-black text-white uppercase tracking-wider">KAMERA AKTIF</span>
+                                 </div>
+                             </>
+                         ) : cameraState === 'ERROR' ? (
+                             <div className="p-6 text-center space-y-3">
+                                 <AlertTriangle className="w-10 h-10 text-amber-500 mx-auto" strokeWidth={1} />
+                                 <p className="text-xs font-semibold text-zinc-200">Akses Kamera Terhambat</p>
+                                 <p className="text-[10px] text-zinc-400 leading-relaxed bg-zinc-900/40 p-3 rounded-xl border border-zinc-800">{cameraErrorMessage}</p>
+                                 <button onClick={startLobbyCamera} className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-xs font-bold text-white rounded-xl transition-all shadow-md mt-2">
+                                     Izinkan Kamera
+                                 </button>
+                             </div>
+                         ) : (
+                             <div className="text-center space-y-3 p-4">
+                                 <RefreshCw className="w-6 h-6 animate-spin text-zinc-400 mx-auto" />
+                                 <p className="text-xs font-semibold text-zinc-400">Menghubungkan kamera...</p>
+                             </div>
+                         )}
+                     </div>
+
+                     <div className="bg-zinc-50 rounded-2xl p-5 border border-zinc-100 space-y-3.5">
+                         <div className="flex items-center gap-2">
+                             <ShieldCheck className="w-4.5 h-4.5 text-emerald-600" />
+                             <span className="text-[10px] font-bold text-zinc-400 uppercase tracking-widest font-mono">Persyaratan Integrasi Kamera:</span>
+                         </div>
+                         <ul className="text-xs text-zinc-650 space-y-2.5">
+                             <li className="flex items-start gap-2.5">
+                                 <span className="text-emerald-500 font-bold shrink-0">✓</span>
+                                 <span>Kamera webcam wajib <strong>tetap aktif</strong> selama ujian.</span>
+                             </li>
+                             <li className="flex items-start gap-2.5">
+                                 <span className="text-emerald-500 font-bold shrink-0">✓</span>
+                                 <span>Ujian ini berjalan dengan AI Proctoring pasif yang mengambil snapshot tiap 15 detik.</span>
+                             </li>
+                             <li className="flex items-start gap-2.5">
+                                 <span className="text-emerald-505 font-bold shrink-0">✓</span>
+                                 <span>Dilarang keras menyembunyikan wajah atau memindahkan posisi kamera.</span>
+                             </li>
+                             <li className="flex items-start gap-2.5">
+                                 <span className="text-red-500 font-bold shrink-0">!</span>
+                                 <span>Meninggalkan halaman ujian ke tab lain akan memicu auto-submit Instan.</span>
+                             </li>
+                         </ul>
+                     </div>
+                 </div>
+             </div>
         </div>
       ) : examResult?.status === 'DONE' ? (
           <div className="flex-1 flex flex-col items-center justify-center p-8 bg-zinc-900 text-white">

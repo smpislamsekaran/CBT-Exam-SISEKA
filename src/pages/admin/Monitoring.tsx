@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useDb } from '../../hooks/useDb';
-import { Camera, RefreshCw, User, ShieldAlert, CheckCircle2, XCircle, RotateCcw, AlertTriangle, Search, Download } from 'lucide-react';
+import { Camera, RefreshCw, User, ShieldAlert, CheckCircle2, XCircle, RotateCcw, AlertTriangle, Search, Download, Megaphone, Send } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import * as XLSX from 'xlsx';
 
@@ -8,6 +8,7 @@ export default function Monitoring() {
   const { data, loading, refresh, updateKey } = useDb();
   const [activeTab, setActiveTab] = useState<'LIVE' | 'ATTENDANCE' | 'VIOLATIONS'>('LIVE');
   const [searchTerm, setSearchTerm] = useState('');
+  const [announcementText, setAnnouncementText] = useState('');
   
   useEffect(() => {
     const interval = setInterval(refresh, 5000); // Auto refresh every 5s
@@ -70,8 +71,64 @@ export default function Monitoring() {
     XLSX.writeFile(workbook, `Hasil_Ujian_CBT_${new Date().toISOString().split('T')[0]}.xlsx`);
   };
 
+  const handleSendAnnouncement = () => {
+    if (!announcementText.trim()) return;
+    updateKey('announcement', {
+        text: announcementText,
+        time: new Date().toISOString(),
+        isActive: true
+    });
+    setAnnouncementText('');
+    alert('Pengumuman telah dikirim ke seluruh siswa!');
+  };
+
+  const handleClearAnnouncement = () => {
+    updateKey('announcement', { text: '', time: '', isActive: false });
+  };
+
   return (
     <div className="space-y-8">
+      {/* Broadcast Announcement Bar */}
+      <div className="bg-gradient-to-r from-blue-600 to-indigo-700 p-6 rounded-[32px] text-white shadow-xl flex flex-col md:flex-row items-center justify-between gap-6 relative overflow-hidden">
+        <div className="absolute top-0 right-0 p-8 opacity-10 -rotate-12 translate-x-12 -translate-y-12">
+            <Megaphone className="w-64 h-64" />
+        </div>
+        <div className="relative z-10 flex items-center gap-4">
+            <div className="w-12 h-12 bg-white/20 rounded-2xl flex items-center justify-center backdrop-blur-md">
+                <Megaphone className="w-6 h-6" />
+            </div>
+            <div>
+                <h3 className="font-bold text-lg leading-tight italic font-serif">Broadcast Pengumuman</h3>
+                <p className="text-blue-100 text-[10px] font-black uppercase tracking-widest opacity-60">Kirim instruksi ke semua siswa secara real-time</p>
+            </div>
+        </div>
+        <div className="relative z-10 flex-1 w-full max-w-2xl flex items-center gap-2">
+            <input 
+                type="text" 
+                value={announcementText}
+                onChange={(e) => setAnnouncementText(e.target.value)}
+                placeholder="Misal: Sisa waktu 15 menit lagi, harap teliti kembali..."
+                className="flex-1 bg-white/10 border border-white/20 px-6 py-3 rounded-2xl outline-none focus:bg-white/20 transition-all placeholder:text-blue-200/50"
+            />
+            <button 
+                onClick={handleSendAnnouncement}
+                className="bg-white text-blue-600 px-6 py-3 rounded-2xl font-bold flex items-center gap-2 hover:bg-blue-50 transition-all shadow-lg shrink-0"
+            >
+                <Send className="w-4 h-4" />
+                <span>Kirim</span>
+            </button>
+            {data?.announcement?.isActive && (
+                <button 
+                   onClick={handleClearAnnouncement}
+                   className="bg-red-500 text-white p-3 rounded-2xl hover:bg-red-600 transition-all shadow-lg"
+                   title="Hapus Pengumuman Aktif"
+                >
+                   <XCircle className="w-5 h-5" />
+                </button>
+            )}
+        </div>
+      </div>
+
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div className="flex flex-col gap-1">
             <h1 className="text-3xl font-bold tracking-tight text-zinc-900 italic font-serif">Monitoring Ujian</h1>

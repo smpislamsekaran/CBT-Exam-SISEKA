@@ -105,7 +105,7 @@ export default function Login() {
           <div className="bg-zinc-800 w-16 h-16 rounded-2xl flex items-center justify-center mx-auto mb-4 border border-zinc-700">
             <Shield className="w-8 h-8 text-blue-400" />
           </div>
-          <h1 className="text-2xl font-bold tracking-tight">CBT Exam Manager</h1>
+          <h1 className="text-2xl font-bold tracking-tight">CBT System Portal</h1>
           <p className="text-zinc-400 text-sm mt-1 uppercase tracking-widest font-mono">Secure Access System</p>
         </div>
 
